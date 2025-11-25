@@ -1,0 +1,5 @@
+pywebview
+opencv-python
+numpy
+pywin32
+pyinstaller
