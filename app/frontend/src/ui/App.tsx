@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState, useCallback } from 'react'
 import { Monitor, RefreshCcw, Link, Link2Off, MousePointer2, LayoutTemplate, ScrollText, Play, Pause, Plus, Trash2, Target, CheckCircle2, Search, Crosshair, Crop, Pentagon } from 'lucide-react'
 import { Tooltip } from './components/Tooltip'
 import { ToastContainer } from './components/Toast'
-import CaptureModal from './components/CaptureModal'
+import CapturePage from './components/CapturePage'
 
-const api: any = (window as any).pywebview?.api || null
+const getApi = () => (window as any).pywebview?.api || null
 
 export default function App() {
   const [windows, setWindows] = useState<any[]>([])
@@ -17,8 +17,9 @@ export default function App() {
   const [gpuTemplates, setGpuTemplates] = useState(false)
   const [gpuCursor, setGpuCursor] = useState(false)
   const [gpuAuto, setGpuAuto] = useState(false)
+  const [bridgeReady, setBridgeReady] = useState(false)
 
-  const [currentTab, setCurrentTab] = useState<'templates'|'calibration'|'logs'>('templates')
+  const [currentTab, setCurrentTab] = useState<'templates'|'calibration'|'logs'|'capture'>('templates')
   const [templates, setTemplates] = useState<any[]>([])
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [templateTypeFilter, setTemplateTypeFilter] = useState<'target'|'mouse'>('target')
@@ -39,7 +40,10 @@ export default function App() {
   const handleRefreshWindows = async () => {
     addLog('正在刷新窗口列表...', 'info')
     try {
-      const list = api ? await api.list_windows() : []
+      const a = getApi()
+      if (!a) { notify('后端桥未就绪','error'); return }
+      try { if (a?.log) await a.log('INFO','refresh windows clicked') } catch {}
+      const list = a ? await a.list_windows() : []
       setWindows(list)
       if (!boundWindow && !selectedWindowId && list.length > 0) {
         setSelectedWindowId(list[0].id)
@@ -52,24 +56,47 @@ export default function App() {
   const handleBindWindow = () => { const win = windows.find(w => w.id === selectedWindowId); if (win) { setBoundWindow(win); notify(`成功绑定窗口: ${win.name}`, 'success') } else { notify('请先选择一个需要绑定的窗口','warning') } }
   const handleUnbindWindow = () => { if (boundWindow) { notify(`已解除绑定: ${boundWindow.name}`, 'info'); setBoundWindow(null); if (isRunning) { setIsRunning(false); showToast('窗口解绑，脚本自动停止','warning') } } }
 
-  const refreshTemplates = async () => { try { if (!api) return []; const t1 = await api.get_templates('confirm'); const t2 = await api.get_templates('cursor'); const map = (row: any) => ({ id: String(row.id), name: row.name, imageUrl: row.file_path, type: row.category === 'cursor' ? 'mouse' : 'target', selectionType: 'rect', createdAt: Date.now(), isCalibrated: false }) ; return [...t1.map(map), ...t2.map(map)] } catch { return [] } }
+  const refreshTemplates = async () => { try { const a = getApi(); if (!a) return []; const t1 = await a.get_templates('confirm'); const t2 = await a.get_templates('cursor'); const map = (row: any) => ({ id: String(row.id), name: row.name, imageUrl: row.file_path, type: row.category === 'cursor' ? 'mouse' : 'target', selectionType: 'rect', createdAt: Date.now(), isCalibrated: false }) ; return [...t1.map(map), ...t2.map(map)] } catch { return [] } }
 
-  const handleDeleteTemplate = async (id: string) => { try { if (api) await api.delete_template(parseInt(id)); const refreshed = await refreshTemplates(); setTemplates(refreshed); if (selectedTemplateId===id) setSelectedTemplateId(null); notify('模板已删除','info') } catch { notify('删除模板失败','error') } }
+  const handleDeleteTemplate = async (id: string) => { try { const a = getApi(); if (a) await a.delete_template(parseInt(id)); const refreshed = await refreshTemplates(); setTemplates(refreshed); if (selectedTemplateId===id) setSelectedTemplateId(null); notify('模板已删除','info') } catch { notify('删除模板失败','error') } }
 
-  const handleSaveNewTemplate = (name: string, data: any, imageUrl: string) => { (async () => { try { if (!boundWindow) { notify('请先绑定窗口','warning'); return } const cat = templateTypeFilter === 'mouse' ? 'cursor' : 'confirm'; if (api) await api.save_template(name, cat, imageUrl, data.rect, data.points || null, 0.85); const refreshed = await refreshTemplates(); setTemplates(refreshed); notify(`新模板 "${name}" 创建成功`, 'success'); setIsCaptureModalOpen(false) } catch { notify('保存模板失败','error') } })() }
+  const handleSaveNewTemplate = (name: string, data: any, imageUrl: string) => { (async () => { try { if (!boundWindow) { notify('请先绑定窗口','warning'); return } const cat = templateTypeFilter === 'mouse' ? 'cursor' : 'confirm'; const a = getApi(); if (a) await a.save_template(name, cat, imageUrl, data.rect, data.points || null, 0.85); const refreshed = await refreshTemplates(); setTemplates(refreshed); notify(`新模板 "${name}" 创建成功`, 'success'); setIsCaptureModalOpen(false) } catch { notify('保存模板失败','error') } })() }
 
-  useEffect(() => { const handler = (e: KeyboardEvent) => { if (e.key === 'F5') { e.preventDefault(); if (!boundWindow) { notify('启动失败：请先绑定窗口','error'); return } setIsRunning(prev => { const ns = !prev; if (ns) { if (api) api.start_scheduler(boundWindow!.name); notify('自动化脚本已启动','success') } else { if (api) api.stop_scheduler(); notify('自动化脚本已停止','warning') } return ns }) } } ; window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler) }, [boundWindow, notify])
+  useEffect(() => { const handler = (e: KeyboardEvent) => { if (e.key === 'F5') { e.preventDefault(); if (!boundWindow) { notify('启动失败：请先绑定窗口','error'); return } const a = getApi(); setIsRunning(prev => { const ns = !prev; if (ns) { if (a) a.start_scheduler(boundWindow!.name); notify('自动化脚本已启动','success') } else { if (a) a.stop_scheduler(); notify('自动化脚本已停止','warning') } return ns }) } } ; window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler) }, [boundWindow, notify])
 
-  useEffect(() => { (async () => { try { if (api) { const gg = await api.get_config('use_gpu_global','0'); const gt = await api.get_config('use_gpu_templates','0'); const gc = await api.get_config('use_gpu_cursor','0'); const ga = await api.get_config('use_gpu_auto','0'); setGpuGlobal(gg==='1'); setGpuTemplates(gt==='1'); setGpuCursor(gc==='1'); setGpuAuto(ga==='1') } } catch {} })() }, [])
+  useEffect(() => { (async () => { try { const a = getApi(); if (a) { const gg = await a.get_config('use_gpu_global','0'); const gt = await a.get_config('use_gpu_templates','0'); const gc = await a.get_config('use_gpu_cursor','0'); const ga = await a.get_config('use_gpu_auto','0'); setGpuGlobal(gg==='1'); setGpuTemplates(gt==='1'); setGpuCursor(gc==='1'); setGpuAuto(ga==='1') } } catch {} })() }, [])
 
   useEffect(() => { handleRefreshWindows() }, [])
+
+  useEffect(() => {
+    const onReady = async () => { try { const a = getApi(); if (a?.ping) await a.ping(); if (a?.log) await a.log('INFO','frontend ready'); setBridgeReady(true) } catch {} ; handleRefreshWindows() }
+    window.addEventListener('pywebviewready', onReady)
+    const t = setTimeout(onReady, 600)
+    return () => { window.removeEventListener('pywebviewready', onReady); clearTimeout(t) }
+  }, [])
+
+  useEffect(() => {
+    let timer: any
+    const pollActive = async () => {
+      try { const a = getApi(); if (!a) return; const aw = await a.get_active_window(); if (aw) {
+        setWindows(prev => {
+          const exists = prev.find(w => (w.hwnd && w.hwnd===aw.hwnd) || (w.id && w.id===aw.id))
+          const mapped = prev.map(w => ({...w, active: (w.hwnd && w.hwnd===aw.hwnd) || (w.id && w.id===aw.id)}))
+          if (exists) return mapped
+          return [{...aw, active: true}, ...mapped].slice(0, 50)
+        })
+      } } catch {}
+    }
+    timer = setInterval(pollActive, 1000)
+    return () => clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     let timer: any
     const saveSize = () => {
       const w = window.innerWidth
       const h = window.innerHeight
-      if (api) { api.set_config('window_width', String(w)); api.set_config('window_height', String(h)) }
+      const a = getApi(); if (a) { a.set_config('window_width', String(w)); a.set_config('window_height', String(h)) }
     }
     const onResize = () => { clearTimeout(timer); timer = setTimeout(saveSize, 300) }
     window.addEventListener('resize', onResize)
@@ -77,13 +104,21 @@ export default function App() {
     return () => { window.removeEventListener('resize', onResize); window.removeEventListener('beforeunload', saveSize) }
   }, [])
 
-  const toggleCfg = async (key: string, v: boolean) => { try { if (api) await api.set_config(key, v ? '1' : '0'); if (isRunning && boundWindow) { await api.stop_scheduler(); await api.start_scheduler(boundWindow.name) } } catch {} }
+  const toggleCfg = async (key: string, v: boolean) => { try { const a = getApi(); if (a) await a.set_config(key, v ? '1' : '0'); if (isRunning && boundWindow && a) { await a.stop_scheduler(); await a.start_scheduler(boundWindow.name) } } catch {} }
   const handleToggleGpuGlobal = async () => { const nv=!gpuGlobal; setGpuGlobal(nv); await toggleCfg('use_gpu_global', nv) }
   const handleToggleGpuTemplates = async () => { const nv=!gpuTemplates; setGpuTemplates(nv); await toggleCfg('use_gpu_templates', nv) }
   const handleToggleGpuCursor = async () => { const nv=!gpuCursor; setGpuCursor(nv); await toggleCfg('use_gpu_cursor', nv) }
   const handleToggleGpuAuto = async () => { const nv=!gpuAuto; setGpuAuto(nv); await toggleCfg('use_gpu_auto', nv) }
 
-  useEffect(() => { let timer: any, since = 0; const poll = async () => { try { if (api) { const items = await api.get_logs(since, 200); if (items && items.length) { since = items[items.length-1].id; items.forEach((l:any)=> addLog(l.message, (l.type as any)||'info')) } } } catch {} } ; timer = setInterval(poll, 600); return () => clearInterval(timer) }, [addLog])
+  useEffect(() => { let timer: any, since = 0; const poll = async () => { try { const a = getApi(); if (a) { const items = await a.get_logs(since, 200); if (items && items.length) { since = items[items.length-1].id; items.forEach((l:any)=> addLog(l.message, (l.type as any)||'info')) } } } catch {} } ; timer = setInterval(poll, 600); return () => clearInterval(timer) }, [addLog])
+
+  useEffect(() => {
+    const onError = (e: ErrorEvent) => { try { const a = getApi(); if (a) a.log('ERROR', `frontend error: ${e.message}`) } catch {} }
+    const onRej = (e: PromiseRejectionEvent) => { try { const a = getApi(); if (a) a.log('ERROR', `unhandled rejection: ${e.reason}`) } catch {} }
+    window.addEventListener('error', onError)
+    window.addEventListener('unhandledrejection', onRej as any)
+    return () => { window.removeEventListener('error', onError); window.removeEventListener('unhandledrejection', onRej as any) }
+  }, [])
 
   const filtered = useMemo(()=> templates.filter(t=> t.type===templateTypeFilter), [templates, templateTypeFilter])
   const selectedTemplate = useMemo(()=> templates.find(t=> t.id===selectedTemplateId), [templates, selectedTemplateId])
@@ -93,7 +128,7 @@ export default function App() {
   const handleCalibrateClick = (e: React.MouseEvent<HTMLDivElement>, template: any) => { const rect = e.currentTarget.getBoundingClientRect(); const x = e.clientX - rect.left; const y = e.clientY - rect.top; setTemplates(prev => prev.map(t => t.id===template.id ? { ...t, isCalibrated: true, calibrationPoint: { x, y } } : t)); notify(`校准成功：坐标 [${Math.round(x)}, ${Math.round(y)}]`, 'success') }
 
   return (
-    <div className="flex flex-col h-screen bg-gray-50 text-gray-800 font-sans selection:bg-blue-100 border-2 border-blue-600">
+    <div className="flex flex-col h-screen bg-gray-50 text-gray-800 font-sans selection:bg-blue-100">
       <ToastContainer toasts={toasts} removeToast={(id:string)=> setToasts(prev=> prev.filter(t=> t.id!==id))} />
       <header className="bg-white border-b shadow-sm px-6 py-3 flex items-center justify-between shrink-0 z-10">
         <div className="flex items-center gap-4 flex-1">
@@ -104,7 +139,7 @@ export default function App() {
           <div className="flex items-center gap-2 bg-gray-100 p-1 rounded-md border border-gray-200">
             <select className="bg-transparent text-sm font-medium text-gray-700 focus:outline-none px-2 py-1 w-64 cursor-pointer" value={selectedWindowId} onChange={(e)=> setSelectedWindowId(e.target.value)} disabled={!!boundWindow}>
               <option value="">-- 选择目标进程 --</option>
-              {windows.map((w:any)=> (<option key={w.id} value={w.id}>{w.name}{w.hwnd?` (HWND: ${w.hwnd})`:''}</option>))}
+              {windows.map((w:any)=> (<option key={w.id} value={w.id}>{w.name}{w.hwnd?` (HWND: ${w.hwnd})`:''}{w.active?' (当前)':''}</option>))}
             </select>
           </div>
           <div className="flex items-center gap-2">
@@ -161,7 +196,7 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-                <div className="p-4 border-t bg-white"><Tooltip content="从绑定窗口截取新模板"><button onClick={handleOpenCapture} className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-sm font-medium flex items-center justify-center gap-2 shadow-sm transition-all"><Plus size={16} /> 创建新模板</button></Tooltip></div>
+                <div className="p-4 border-t bg-white"><Tooltip content="从绑定窗口截取新模板"><button onClick={()=> setCurrentTab('capture')} className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-sm font-medium flex items-center justify-center gap-2 shadow-sm transition-all"><Plus size={16} /> 创建新模板</button></Tooltip></div>
               </div>
               <div className="flex-1 flex flex-col bg白">
                 {selectedTemplate ? (
@@ -220,7 +255,9 @@ export default function App() {
           )}
         </div>
       </main>
-      <CaptureModal isOpen={isCaptureModalOpen} onClose={()=> setIsCaptureModalOpen(false)} onSave={handleSaveNewTemplate} boundWindowName={boundWindow?.name || null} />
+      {currentTab==='capture' && (
+        <CapturePage onBack={()=> setCurrentTab('templates')} onSave={handleSaveNewTemplate} boundWindowTarget={boundWindow?.hwnd || boundWindow?.name || null} />
+      )}
     </div>
   )
 }

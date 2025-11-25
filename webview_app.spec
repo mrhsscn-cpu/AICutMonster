@@ -8,7 +8,7 @@ a = Analysis(
     ['app\\backend\\webview_app.py'],
     pathex=[],
     binaries=[],
-    datas=[('app\\frontend\\dist', 'frontend\\dist')],
+    datas=[('dist', 'frontend\\dist')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

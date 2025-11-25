@@ -1,8 +1,9 @@
 import os, sys, base64, threading, cv2, numpy as np
+import win32gui, win32con
 import webview
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 from db import Database
-from window_capture import list_windows as wc_list_windows, capture as wc_capture
+from window_capture import list_windows as wc_list_windows, capture_any as wc_capture_any, get_active_window as wc_active
 from scheduler import Scheduler
 
 def img_to_data_url(img_bgr):
@@ -21,14 +22,51 @@ class WebAPI:
         self.lock = threading.Lock()
 
     def list_windows(self):
+        print('[API] list_windows invoked', flush=True)
         wins = wc_list_windows()
+        try:
+            self.db.log('INFO', f'list_windows: enumerated {len(wins)} windows')
+            sample = ', '.join([f'{title}({hwnd})' for hwnd, title in wins[:5]])
+            if sample:
+                self.db.log('INFO', f'list_windows sample: {sample}')
+        except Exception:
+            pass
+        try:
+            print(f"[API] list_windows count={len(wins)}", flush=True)
+            if wins:
+                print('[API] list_windows sample: ' + ', '.join([f'{t}({h})' for h, t in wins[:5]]), flush=True)
+        except Exception:
+            pass
         return [{'id': str(hwnd), 'name': title, 'hwnd': str(hwnd)} for hwnd, title in wins]
 
-    def capture_window(self, title, roi=None):
-        if not title:
+    def get_active_window(self):
+        aw = wc_active()
+        if aw:
+            try:
+                self.db.log('INFO', f'active_window: {aw.get("title")}({aw.get("hwnd")}) pid={aw.get("pid")}')
+            except Exception:
+                pass
+            return {'id': str(aw['hwnd']), 'name': aw['title'], 'hwnd': str(aw['hwnd'])}
+        try:
+            self.db.log('WARNING', 'active_window: none')
+        except Exception:
+            pass
+        return None
+
+    def capture_window(self, target, roi=None):
+        if not target:
+            self.db.log('ERROR', 'capture_window: empty title')
             return None
-        img = wc_capture(title, roi=roi)
-        return img_to_data_url(img)
+        try:
+            img = wc_capture_any(target, roi=roi)
+            self.db.log('INFO', f'capture_window: ok target="{target}" roi={roi}')
+            return img_to_data_url(img)
+        except Exception as e:
+            try:
+                self.db.log('ERROR', f'capture_window failed: {e}')
+            except Exception:
+                pass
+            return None
 
     def get_templates(self, category):
         rows = self.db.get_templates(category)
@@ -92,6 +130,21 @@ class WebAPI:
     def get_config(self, key, default=None):
         return self.db.get_config(key, default)
 
+    def log(self, type, message):
+        try:
+            self.db.log(str(type).upper(), str(message))
+            return True
+        except Exception:
+            return False
+
+    def ping(self):
+        try:
+            print('[API] ping', flush=True)
+            self.db.log('INFO', 'ping')
+        except Exception:
+            pass
+        return {'ok': True, 'ts': int(cv2.getTickCount())}
+
 def main():
     api = WebAPI()
     try:
@@ -99,20 +152,61 @@ def main():
         h = int(api.get_config('window_height', '900'))
     except Exception:
         w, h = 1350, 900
-    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'frontend'))
-    index_path = os.path.abspath(os.path.join(base_dir, 'dist', 'index.html'))
-    if not os.path.exists(index_path):
-        index_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'dist', 'index.html'))
+    # prefer root dist, fallback to app/frontend/dist
+    root_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'dist', 'index.html'))
+    app_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'frontend', 'dist', 'index.html'))
+    index_path = root_dist if os.path.exists(root_dist) else app_dist
+    try:
+        api.db.log('INFO', f'index_path: {index_path}')
+    except Exception:
+        pass
     if hasattr(sys, '_MEIPASS'):
         mp = os.path.join(sys._MEIPASS, 'frontend', 'dist', 'index.html')
         if os.path.exists(mp):
             index_path = mp
-    # icon path
+            try:
+                api.db.log('INFO', f'_MEIPASS index_path: {index_path}')
+            except Exception:
+                pass
     icon_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'assets', 'icon.ico'))
     if not os.path.exists(icon_path):
         icon_path = None
-    wnd = webview.create_window('自动封妖', index_path, js_api=api, width=w, height=h, resizable=True, icon=icon_path)
-    webview.start()
+    try:
+        wnd = webview.create_window('自动封妖', index_path, js_api=api, width=w, height=h, resizable=True, icon=icon_path)
+        try:
+            api.db.log('INFO', f'window created with icon: {bool(icon_path)}')
+        except Exception:
+            pass
+    except TypeError:
+        wnd = webview.create_window('自动封妖', index_path, js_api=api, width=w, height=h, resizable=True)
+        try:
+            api.db.log('WARNING', 'pywebview icon arg unsupported; created without icon')
+        except Exception:
+            pass
+
+    def set_icon():
+        if not icon_path:
+            try:
+                api.db.log('WARNING', 'no icon path available')
+            except Exception:
+                pass
+            return
+        hwnd = win32gui.FindWindow(None, '自动封妖')
+        if not hwnd:
+            try:
+                api.db.log('ERROR', 'set_icon: hwnd not found')
+            except Exception:
+                pass
+            return
+        hicon_big = win32gui.LoadImage(0, icon_path, win32con.IMAGE_ICON, 0, 0, win32con.LR_LOADFROMFILE | win32con.LR_DEFAULTSIZE)
+        if hicon_big:
+            win32gui.SendMessage(hwnd, win32con.WM_SETICON, 1, hicon_big)
+            win32gui.SendMessage(hwnd, win32con.WM_SETICON, 0, hicon_big)
+            try:
+                api.db.log('INFO', 'set_icon: applied WM_SETICON')
+            except Exception:
+                pass
+    webview.start(set_icon)
 
 if __name__ == '__main__':
     main()

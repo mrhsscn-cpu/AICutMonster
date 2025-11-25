@@ -22,7 +22,11 @@ export const Tooltip: React.FC<{ content: string; children: ReactNode; position?
     else if (primary === spaceTop) setComputedPos('top')
     else if (primary === spaceRight) setComputedPos('right')
     else setComputedPos('left')
-    if (spaceTop < 32 && computedPos === 'top') setComputedPos('bottom')
+    if (spaceTop < 64 && computedPos === 'top') setComputedPos('bottom')
+    if (spaceBottom < 64 && computedPos === 'bottom') setComputedPos('top')
+    if (spaceLeft < 64 && computedPos === 'left') setComputedPos('right')
+    if (spaceRight < 64 && computedPos === 'right') setComputedPos('left')
+    try { console.log('Tooltip auto', {spaceTop, spaceBottom, spaceLeft, spaceRight, pos: computedPos}) } catch {}
   }
   const onMouseLeave = () => setHover(false)
 
