@@ -13,6 +13,7 @@ dist-ssr
 build/
 *.db
 *.local
+__pycache__/
 
 # Editor directories and files
 .vscode/*
