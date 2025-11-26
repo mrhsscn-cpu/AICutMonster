@@ -1,5 +1,5 @@
 import time
-from window_capture import capture
+from window_capture import capture_any_detailed as wc_capture_d
 from recognition import Recognizer
 from human_clicker import HumanClicker
 
@@ -32,7 +32,17 @@ class Scheduler:
     def _loop(self):
         last = time.time()
         while self.running:
-            frame = capture(self.window_title)
+            try:
+                res = wc_capture_d(self.window_title)
+                if res.get('error') or res.get('image') is None:
+                    if self.on_log: self.on_log(f"capture failed: {res.get('error')} method={res.get('method')}")
+                    time.sleep(self.interval)
+                    continue
+                frame = res.get('image')
+            except Exception as e:
+                if self.on_log: self.on_log(f"capture exception: {e}")
+                time.sleep(self.interval)
+                continue
             rec = self._choose_recognizer()
             if rec is None:
                 t0 = time.time()
@@ -56,4 +66,12 @@ class Scheduler:
 
     def _templates(self, category):
         rows = self.db.get_templates(category)
-        return [{ 'id': r[0], 'name': r[1], 'category': r[2], 'file_path': r[3], 'match_threshold': r[4], 'roi_x': r[5], 'roi_y': r[6], 'roi_w': r[7], 'roi_h': r[8] } for r in rows]
+        out = []
+        for r in rows:
+            item = { 'id': r[0], 'name': r[1], 'category': r[2], 'file_path': r[3], 'match_threshold': r[4], 'roi_x': r[5], 'roi_y': r[6], 'roi_w': r[7], 'roi_h': r[8] }
+            if len(r) >= 12:
+                item['mask_path'] = r[9]
+                item['selection_type'] = r[10]
+                item['points_json'] = r[11]
+            out.append(item)
+        return out

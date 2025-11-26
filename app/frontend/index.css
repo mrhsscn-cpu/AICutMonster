@@ -1,3 +1,11 @@
 @import "tailwindcss/base";
 @import "tailwindcss/components";
 @import "tailwindcss/utilities";
+
+@keyframes ants {
+  to { stroke-dashoffset: -20; }
+}
+
+.ants {
+  animation: ants 0.6s linear infinite;
+}

@@ -1,9 +1,11 @@
 import os, sys, base64, threading, cv2, numpy as np
 import win32gui, win32con
+import ctypes
+from ctypes import wintypes
 import webview
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 from db import Database
-from window_capture import list_windows as wc_list_windows, capture_any as wc_capture_any, get_active_window as wc_active
+from window_capture import list_windows as wc_list_windows, capture_any as wc_capture_any, get_active_window as wc_active, has_native_capture_support as wc_support
 from scheduler import Scheduler
 
 def img_to_data_url(img_bgr):
@@ -20,6 +22,7 @@ class WebAPI:
         self.db.init_schema()
         self.scheduler = None
         self.lock = threading.Lock()
+        self._hotkeys_thread = None
 
     def list_windows(self):
         print('[API] list_windows invoked', flush=True)
@@ -58,15 +61,45 @@ class WebAPI:
             self.db.log('ERROR', 'capture_window: empty title')
             return None
         try:
-            img = wc_capture_any(target, roi=roi)
-            self.db.log('INFO', f'capture_window: ok target="{target}" roi={roi}')
+            from window_capture import capture_any_detailed as wc_capture_d
+            res = wc_capture_d(target, roi=roi)
+            if res.get('error'):
+                self.db.log('ERROR', f'capture_window failed method={res.get("method")} elapsed={res.get("elapsed_ms"):.1f}ms err={res.get("error")} window={res.get("window")}')
+                return None
+            img = res.get('image')
+            self.db.log('INFO', f'capture_window: ok method={res.get("method")} elapsed={res.get("elapsed_ms"):.1f}ms target="{target}" roi={roi}')
             return img_to_data_url(img)
         except Exception as e:
             try:
-                self.db.log('ERROR', f'capture_window failed: {e}')
+                self.db.log('ERROR', f'capture_window exception: {e}')
             except Exception:
                 pass
             return None
+
+    def has_native_capture_support(self, target):
+        try:
+            return bool(wc_support(target))
+        except Exception:
+            return False
+
+    def capture_window_ex(self, target, roi=None):
+        if not target:
+            try: self.db.log('ERROR', 'capture_window_ex: empty target')
+            except Exception: pass
+            return {'ok': False, 'error': 'empty target'}
+        try:
+            from window_capture import capture_any_detailed as wc_capture_d
+            res = wc_capture_d(target, roi=roi)
+            if res.get('error'):
+                try: self.db.log('ERROR', f'capture_window_ex failed method={res.get("method")} elapsed={res.get("elapsed_ms"):.1f}ms err={res.get("error")} window={res.get("window")}')
+                except Exception: pass
+                return {'ok': False, 'error': str(res.get('error')), 'method': res.get('method')}
+            img = res.get('image')
+            return {'ok': True, 'data_url': img_to_data_url(img), 'method': res.get('method'), 'elapsed_ms': res.get('elapsed_ms')}
+        except Exception as e:
+            try: self.db.log('ERROR', f'capture_window_ex exception: {e}')
+            except Exception: pass
+            return {'ok': False, 'error': str(e)}
 
     def get_templates(self, category):
         rows = self.db.get_templates(category)
@@ -91,8 +124,35 @@ class WebAPI:
         ensure_dir(rel_dir)
         safe_name = ''.join(c for c in name if c.isalnum() or c in ('_', '-')).strip()
         file_path = os.path.join(rel_dir, safe_name + '.png')
-        cv2.imwrite(file_path, crop)
-        self.db.insert_template(name, category, file_path, threshold, rect['x'], rect['y'], rect['width'], rect['height'])
+        mask_path = None
+        selection_type = 'rect'
+        points_json = None
+        if points and isinstance(points, list) and len(points) >= 3:
+            selection_type = 'poly'
+            rel_points = []
+            for p in points:
+                rx = float(p['x']) - float(x)
+                ry = float(p['y']) - float(y)
+                rel_points.append([rx, ry])
+            mask = np.zeros((h, w), dtype=np.uint8)
+            pts_int = np.array(rel_points, dtype=np.float32)
+            cv2.fillPoly(mask, [pts_int.astype(np.int32)], 255)
+            masked = crop.copy()
+            masked[mask==0] = 0
+            cv2.imwrite(file_path, masked)
+            mask_path = os.path.join(rel_dir, safe_name + '_mask.png')
+            cv2.imwrite(mask_path, mask)
+            import json
+            points_json = json.dumps(points)
+        else:
+            cv2.imwrite(file_path, crop)
+        try:
+            if points_json or mask_path:
+                self.db.insert_template_ext(name, category, file_path, threshold, rect['x'], rect['y'], rect['width'], rect['height'], mask_path=mask_path, selection_type=selection_type, points_json=points_json)
+            else:
+                self.db.insert_template(name, category, file_path, threshold, rect['x'], rect['y'], rect['width'], rect['height'])
+        except Exception:
+            self.db.insert_template(name, category, file_path, threshold, rect['x'], rect['y'], rect['width'], rect['height'])
         return True
 
     def delete_template(self, tpl_id):
@@ -132,9 +192,138 @@ class WebAPI:
 
     def log(self, type, message):
         try:
-            self.db.log(str(type).upper(), str(message))
+            t = str(type).upper()
+            msg = str(message)
+            print(f"[LOG] {t}: {msg}", flush=True)
+            self.db.log(t, msg)
             return True
         except Exception:
+            return False
+
+    def get_all_configs(self):
+        try:
+            return self.db.get_all_configs()
+        except Exception:
+            return {}
+
+    def set_configs(self, items):
+        try:
+            if isinstance(items, dict):
+                for k, v in items.items():
+                    self.db.set_config(str(k), str(v))
+                return True
+            return False
+        except Exception:
+            return False
+
+    def start_scheduler_for_bound(self):
+        with self.lock:
+            if self.scheduler:
+                return True
+            title = self.db.get_config('bound_window_target', None)
+            if not title:
+                return False
+            def on_log(msg): self.db.log('INFO', msg)
+            self.scheduler = Scheduler(db=self.db, window_title=title, on_log=on_log)
+            threading.Thread(target=self.scheduler.start, daemon=True).start()
+            return True
+
+    def toggle_scheduler_for_bound(self):
+        with self.lock:
+            if self.scheduler:
+                self.scheduler.stop()
+                self.scheduler = None
+                try: self.db.log('INFO','scheduler stopped (hotkey)')
+                except Exception: pass
+                return {'ok': True, 'state': 'stopped'}
+        title = self.db.get_config('bound_window_target', None)
+        if not title:
+            try: self.db.log('ERROR','scheduler start failed: no bound target')
+            except Exception: pass
+            return {'ok': False, 'error': 'no bound target'}
+        ok = self.start_scheduler_for_bound()
+        if ok:
+            try: self.db.log('INFO','scheduler started (hotkey)')
+            except Exception: pass
+        return {'ok': bool(ok), 'state': 'running' if ok else 'error'}
+
+    def capture_bound_window_background(self):
+        try:
+            target = self.db.get_config('bound_window_target', None)
+            if not target:
+                return {'ok': False, 'error': 'no bound target'}
+            from window_capture import capture_any_detailed as wc_capture_d
+            res = wc_capture_d(target)
+            if res.get('error'):
+                try: self.db.log('ERROR', f'bg capture failed: {res.get("error")}')
+                except Exception: pass
+                return {'ok': False, 'error': str(res.get('error')), 'method': res.get('method')}
+            img = res.get('image')
+            data_url = img_to_data_url(img)
+            self.db.set_config('last_capture_data_url', data_url)
+            self.db.set_config('last_capture_ts', str(int(cv2.getTickCount())))
+            try: self.db.log('INFO', f'bg capture ok method={res.get("method")} elapsed={res.get("elapsed_ms"):.1f}ms')
+            except Exception: pass
+            return {'ok': True, 'method': res.get('method'), 'elapsed_ms': res.get('elapsed_ms')}
+        except Exception as e:
+            try: self.db.log('ERROR', f'bg capture exception: {e}')
+            except Exception: pass
+            return {'ok': False, 'error': str(e)}
+
+    def register_global_hotkeys(self):
+        if self._hotkeys_thread:
+            return True
+        VK_F5 = 0x74
+        VK_F9 = 0x78
+        MOD_NONE = 0x0000
+        WM_HOTKEY = 0x0312
+        user32 = ctypes.windll.user32
+        def worker():
+            user32.RegisterHotKey(None, 1, MOD_NONE, VK_F5)
+            user32.RegisterHotKey(None, 2, MOD_NONE, VK_F9)
+            msg = wintypes.MSG()
+            while True:
+                res = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if res == 0:
+                    break
+                if msg.message == WM_HOTKEY:
+                    if msg.wParam == 1:
+                        self.toggle_scheduler_for_bound()
+                    elif msg.wParam == 2:
+                        self.capture_bound_window_background()
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        self._hotkeys_thread = t
+        try:
+            self.db.log('INFO','global hotkeys registered (F5 run, F9 capture)')
+        except Exception:
+            pass
+        return True
+
+    def get_hotkey_status(self):
+        try:
+            ok = self._hotkeys_thread is not None
+            print(f"[LOG] INFO: hotkey_status registered={ok}", flush=True)
+            return {'registered': ok}
+        except Exception:
+            return {'registered': False}
+
+    def restart_as_admin(self):
+        try:
+            import ctypes
+            exe = sys.executable
+            args = os.path.abspath(__file__)
+            ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, f'"{args}"', None, 1)
+            try:
+                self.db.log('INFO', 'restart_as_admin invoked')
+            except Exception:
+                pass
+            return True
+        except Exception as e:
+            try:
+                self.db.log('ERROR', f'restart_as_admin failed: {e}')
+            except Exception:
+                pass
             return False
 
     def ping(self):
@@ -147,6 +336,18 @@ class WebAPI:
 
 def main():
     api = WebAPI()
+    try:
+        always_admin = api.get_config('always_admin', '0') == '1'
+        if always_admin and not ctypes.windll.shell32.IsUserAnAdmin():
+            exe = sys.executable
+            args = os.path.abspath(__file__)
+            try:
+                ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, f'"{args}"', None, 1)
+                os._exit(0)
+            except Exception:
+                pass
+    except Exception:
+        pass
     try:
         w = int(api.get_config('window_width', '1350'))
         h = int(api.get_config('window_height', '900'))
@@ -206,6 +407,10 @@ def main():
                 api.db.log('INFO', 'set_icon: applied WM_SETICON')
             except Exception:
                 pass
+    try:
+        api.register_global_hotkeys()
+    except Exception:
+        pass
     webview.start(set_icon)
 
 if __name__ == '__main__':
