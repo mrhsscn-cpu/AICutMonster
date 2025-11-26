@@ -16,6 +16,18 @@ class Database:
             roi_x INTEGER, roi_y INTEGER, roi_w INTEGER, roi_h INTEGER,
             created_at INTEGER
         )""")
+        try:
+            cur.execute("ALTER TABLE templates ADD COLUMN mask_path TEXT")
+        except Exception:
+            pass
+        try:
+            cur.execute("ALTER TABLE templates ADD COLUMN selection_type TEXT")
+        except Exception:
+            pass
+        try:
+            cur.execute("ALTER TABLE templates ADD COLUMN points_json TEXT")
+        except Exception:
+            pass
         cur.execute("""CREATE TABLE IF NOT EXISTS config(
             key TEXT PRIMARY KEY,
             value TEXT
@@ -34,6 +46,12 @@ class Database:
                     (name, category, file_path, thr, rx, ry, rw, rh))
         self.conn.commit()
 
+    def insert_template_ext(self, name, category, file_path, thr, rx, ry, rw, rh, mask_path=None, selection_type=None, points_json=None):
+        cur = self.conn.cursor()
+        cur.execute("INSERT INTO templates(name,category,file_path,match_threshold,roi_x,roi_y,roi_w,roi_h,created_at,mask_path,selection_type,points_json) VALUES(?,?,?,?,?,?,?,?, strftime('%s','now'),?,?,?)",
+                    (name, category, file_path, thr, rx, ry, rw, rh, mask_path, selection_type, points_json))
+        self.conn.commit()
+
     def delete_template(self, tpl_id):
         cur = self.conn.cursor()
         cur.execute("DELETE FROM templates WHERE id=?", (tpl_id,))
@@ -41,12 +59,12 @@ class Database:
 
     def get_template_by_id(self, tpl_id):
         cur = self.conn.cursor()
-        cur.execute("SELECT id,name,category,file_path,match_threshold,roi_x,roi_y,roi_w,roi_h FROM templates WHERE id=?", (tpl_id,))
+        cur.execute("SELECT id,name,category,file_path,match_threshold,roi_x,roi_y,roi_w,roi_h,mask_path,selection_type,points_json FROM templates WHERE id=?", (tpl_id,))
         return cur.fetchone()
 
     def get_templates(self, category):
         cur = self.conn.cursor()
-        cur.execute("SELECT id,name,category,file_path,match_threshold,roi_x,roi_y,roi_w,roi_h FROM templates WHERE category=? ORDER BY id DESC", (category,))
+        cur.execute("SELECT id,name,category,file_path,match_threshold,roi_x,roi_y,roi_w,roi_h,mask_path,selection_type,points_json FROM templates WHERE category=? ORDER BY id DESC", (category,))
         return cur.fetchall()
 
     def set_config(self, key, value):
@@ -55,10 +73,21 @@ class Database:
         self.conn.commit()
 
     def get_config(self, key, default=None):
+        try:
+            if key is None:
+                return default
+            cur = self.conn.cursor()
+            cur.execute("SELECT value FROM config WHERE key=?", (str(key),))
+            row = cur.fetchone()
+            return row[0] if row else default
+        except Exception:
+            return default
+
+    def get_all_configs(self):
         cur = self.conn.cursor()
-        cur.execute("SELECT value FROM config WHERE key=?", (key,))
-        row = cur.fetchone()
-        return row[0] if row else default
+        cur.execute("SELECT key, value FROM config")
+        rows = cur.fetchall()
+        return { r[0]: r[1] for r in rows }
 
     def log(self, t, msg):
         cur = self.conn.cursor()

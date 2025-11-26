@@ -17,6 +17,7 @@ export default function App() {
   const [gpuTemplates, setGpuTemplates] = useState(false)
   const [gpuCursor, setGpuCursor] = useState(false)
   const [gpuAuto, setGpuAuto] = useState(false)
+  const [alwaysAdmin, setAlwaysAdmin] = useState(false)
   const [bridgeReady, setBridgeReady] = useState(false)
 
   const [currentTab, setCurrentTab] = useState<'templates'|'calibration'|'logs'|'capture'>('templates')
@@ -53,8 +54,8 @@ export default function App() {
       notify('窗口刷新失败','error')
     }
   }
-  const handleBindWindow = () => { const win = windows.find(w => w.id === selectedWindowId); if (win) { setBoundWindow(win); notify(`成功绑定窗口: ${win.name}`, 'success') } else { notify('请先选择一个需要绑定的窗口','warning') } }
-  const handleUnbindWindow = () => { if (boundWindow) { notify(`已解除绑定: ${boundWindow.name}`, 'info'); setBoundWindow(null); if (isRunning) { setIsRunning(false); showToast('窗口解绑，脚本自动停止','warning') } } }
+  const handleBindWindow = () => { const win = windows.find(w => w.id === selectedWindowId); if (win) { setBoundWindow(win); notify(`成功绑定窗口: ${win.name}`, 'success'); try { const a = getApi(); if (a) a.set_config('bound_window_target', win.name) } catch {} } else { notify('请先选择一个需要绑定的窗口','warning') } }
+  const handleUnbindWindow = () => { if (boundWindow) { notify(`已解除绑定: ${boundWindow.name}`, 'info'); setBoundWindow(null); try { const a = getApi(); if (a) a.set_config('bound_window_target','') } catch {} ; if (isRunning) { setIsRunning(false); showToast('窗口解绑，脚本自动停止','warning') } } }
 
   const refreshTemplates = async () => { try { const a = getApi(); if (!a) return []; const t1 = await a.get_templates('confirm'); const t2 = await a.get_templates('cursor'); const map = (row: any) => ({ id: String(row.id), name: row.name, imageUrl: row.file_path, type: row.category === 'cursor' ? 'mouse' : 'target', selectionType: 'rect', createdAt: Date.now(), isCalibrated: false }) ; return [...t1.map(map), ...t2.map(map)] } catch { return [] } }
 
@@ -62,18 +63,31 @@ export default function App() {
 
   const handleSaveNewTemplate = (name: string, data: any, imageUrl: string) => { (async () => { try { if (!boundWindow) { notify('请先绑定窗口','warning'); return } const cat = templateTypeFilter === 'mouse' ? 'cursor' : 'confirm'; const a = getApi(); if (a) await a.save_template(name, cat, imageUrl, data.rect, data.points || null, 0.85); const refreshed = await refreshTemplates(); setTemplates(refreshed); notify(`新模板 "${name}" 创建成功`, 'success'); setIsCaptureModalOpen(false) } catch { notify('保存模板失败','error') } })() }
 
-  useEffect(() => { const handler = (e: KeyboardEvent) => { if (e.key === 'F5') { e.preventDefault(); if (!boundWindow) { notify('启动失败：请先绑定窗口','error'); return } const a = getApi(); setIsRunning(prev => { const ns = !prev; if (ns) { if (a) a.start_scheduler(boundWindow!.name); notify('自动化脚本已启动','success') } else { if (a) a.stop_scheduler(); notify('自动化脚本已停止','warning') } return ns }) } } ; window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler) }, [boundWindow, notify])
+  useEffect(() => { const handler = async (e: KeyboardEvent) => { if (e.key === 'F5' || e.code === 'F5') { e.preventDefault(); showToast('F5 快捷键已触发','info'); const a = getApi(); if (!boundWindow) { notify('启动失败：请先绑定窗口','error'); try { if (a?.log) await a.log('ERROR','run_toggle_start_no_bound') } catch {} ; // 允许后台切换（基于持久化的 bound_window_target）
+        try { if (a?.toggle_scheduler_for_bound) await a.toggle_scheduler_for_bound() } catch {} ; return } ; try { if (a?.log) await a.log('INFO','run_toggle_start') } catch {} ; setIsRunning(prev => { const ns = !prev; if (ns) { if (a) a.start_scheduler(boundWindow!.name); notify('自动化脚本已启动','success'); try { if (a?.log) a.log('INFO','run_toggle_mid_running') } catch {} } else { if (a) a.stop_scheduler(); notify('自动化脚本已停止','warning'); try { if (a?.log) a.log('INFO','run_toggle_mid_stopped') } catch {} } return ns }); try { if (a?.log) await a.log('INFO','run_toggle_end') } catch {} } } ; window.addEventListener('keydown', handler); window.addEventListener('keydown', handler, true as any); document.addEventListener('keydown', handler, true as any); return () => { window.removeEventListener('keydown', handler); window.removeEventListener('keydown', handler, true as any); document.removeEventListener('keydown', handler, true as any) } }, [boundWindow, notify, showToast])
 
-  useEffect(() => { (async () => { try { const a = getApi(); if (a) { const gg = await a.get_config('use_gpu_global','0'); const gt = await a.get_config('use_gpu_templates','0'); const gc = await a.get_config('use_gpu_cursor','0'); const ga = await a.get_config('use_gpu_auto','0'); setGpuGlobal(gg==='1'); setGpuTemplates(gt==='1'); setGpuCursor(gc==='1'); setGpuAuto(ga==='1') } } catch {} })() }, [])
+  useEffect(() => { (async () => { try { const a = getApi(); if (a) { const gg = await a.get_config('use_gpu_global','0'); const gt = await a.get_config('use_gpu_templates','0'); const gc = await a.get_config('use_gpu_cursor','0'); const ga = await a.get_config('use_gpu_auto','0'); const aa = await a.get_config('always_admin','0'); setGpuGlobal(gg==='1'); setGpuTemplates(gt==='1'); setGpuCursor(gc==='1'); setGpuAuto(ga==='1'); setAlwaysAdmin(aa==='1') } } catch {} })() }, [])
 
-  useEffect(() => { handleRefreshWindows() }, [])
+  useEffect(() => { if (bridgeReady) handleRefreshWindows() }, [bridgeReady])
 
   useEffect(() => {
-    const onReady = async () => { try { const a = getApi(); if (a?.ping) await a.ping(); if (a?.log) await a.log('INFO','frontend ready'); setBridgeReady(true) } catch {} ; handleRefreshWindows() }
+    const onReady = async () => {
+      const a = getApi()
+      if (!a) return
+      try { if (a?.ping) await a.ping(); if (a?.log) await a.log('INFO','frontend ready') } catch {}
+      try { const bound = await a.get_config('bound_window_target',''); if (bound && typeof bound==='string' && bound.length>0) { setBoundWindow({ id: bound, name: bound, hwnd: bound }); addLog(`已恢复绑定窗口: ${bound}`,'info') } } catch {}
+      setBridgeReady(true)
+    }
     window.addEventListener('pywebviewready', onReady)
     const t = setTimeout(onReady, 600)
     return () => { window.removeEventListener('pywebviewready', onReady); clearTimeout(t) }
   }, [])
+
+  useEffect(() => {
+    const onKeyGlobalCapture = async (e: KeyboardEvent) => { if (e.key === 'F9' || e.code === 'F9') { e.preventDefault(); showToast('F9 后台捕获已触发','info'); try { const a = getApi(); if (a?.log) await a.log('INFO','global_F9_start'); if (a?.capture_bound_window_background) { const res = await a.capture_bound_window_background(); const ok = typeof res==='object' ? !!res.ok : !!res; showToast(ok ? '后台已捕获绑定窗口画面' : '后台捕获失败','success'); try { if (a?.log) await a.log(ok ? 'INFO' : 'ERROR', ok ? 'global_F9_mid_ok' : 'global_F9_mid_fail') } catch {} } ; try { if (a?.log) await a.log('INFO','global_F9_end') } catch {} } catch {} } }
+    window.addEventListener('keydown', onKeyGlobalCapture); window.addEventListener('keydown', onKeyGlobalCapture, true as any); document.addEventListener('keydown', onKeyGlobalCapture, true as any)
+    return () => { window.removeEventListener('keydown', onKeyGlobalCapture); window.removeEventListener('keydown', onKeyGlobalCapture, true as any); document.removeEventListener('keydown', onKeyGlobalCapture, true as any) }
+  }, [showToast])
 
   useEffect(() => {
     let timer: any
@@ -105,10 +119,27 @@ export default function App() {
   }, [])
 
   const toggleCfg = async (key: string, v: boolean) => { try { const a = getApi(); if (a) await a.set_config(key, v ? '1' : '0'); if (isRunning && boundWindow && a) { await a.stop_scheduler(); await a.start_scheduler(boundWindow.name) } } catch {} }
-  const handleToggleGpuGlobal = async () => { const nv=!gpuGlobal; setGpuGlobal(nv); await toggleCfg('use_gpu_global', nv) }
-  const handleToggleGpuTemplates = async () => { const nv=!gpuTemplates; setGpuTemplates(nv); await toggleCfg('use_gpu_templates', nv) }
-  const handleToggleGpuCursor = async () => { const nv=!gpuCursor; setGpuCursor(nv); await toggleCfg('use_gpu_cursor', nv) }
+  const handleToggleGpuGlobal = async () => {
+    const nv = !gpuGlobal
+    const a = getApi()
+    setGpuGlobal(nv)
+    if (nv) {
+      setGpuTemplates(false)
+      setGpuCursor(false)
+      try {
+        if (a?.set_configs) await a.set_configs({ use_gpu_global: '1', use_gpu_templates: '0', use_gpu_cursor: '0' })
+        else { if (a) { await a.set_config('use_gpu_global','1'); await a.set_config('use_gpu_templates','0'); await a.set_config('use_gpu_cursor','0') } }
+        if (isRunning && boundWindow && a) { await a.stop_scheduler(); await a.start_scheduler(boundWindow.name) }
+      } catch {}
+    } else {
+      await toggleCfg('use_gpu_global', false)
+    }
+  }
+  const handleToggleGpuTemplates = async () => { if (gpuGlobal) { showToast('GPU全局开启时不可选择','warning'); return } const nv=!gpuTemplates; setGpuTemplates(nv); await toggleCfg('use_gpu_templates', nv) }
+  const handleToggleGpuCursor = async () => { if (gpuGlobal) { showToast('GPU全局开启时不可选择','warning'); return } const nv=!gpuCursor; setGpuCursor(nv); await toggleCfg('use_gpu_cursor', nv) }
   const handleToggleGpuAuto = async () => { const nv=!gpuAuto; setGpuAuto(nv); await toggleCfg('use_gpu_auto', nv) }
+  const handleToggleAlwaysAdmin = async () => { const nv=!alwaysAdmin; setAlwaysAdmin(nv); try { const a = getApi(); if (a) await a.set_config('always_admin', nv ? '1':'0') } catch {} }
+  const handleRestartAsAdmin = async () => { try { const a = getApi(); if (a?.restart_as_admin) { addLog('正在以管理员模式重启...', 'info'); await a.restart_as_admin() } } catch { showToast('管理员重启失败','error') } }
 
   useEffect(() => { let timer: any, since = 0; const poll = async () => { try { const a = getApi(); if (a) { const items = await a.get_logs(since, 200); if (items && items.length) { since = items[items.length-1].id; items.forEach((l:any)=> addLog(l.message, (l.type as any)||'info')) } } } catch {} } ; timer = setInterval(poll, 600); return () => clearInterval(timer) }, [addLog])
 
@@ -155,9 +186,11 @@ export default function App() {
           <Tooltip content="按 F5 快捷键切换运行状态" position="left"><div className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-help ${isRunning ? 'bg-green-100 text-green-700 border-green-200' : 'bg-gray-100 text-gray-500 border-gray-200'}`}>{isRunning ? (<><Play size={12} fill="currentColor" /> 运行中 (F5)</>) : (<><Pause size={12} fill="currentColor" /> 已停止 (F5)</>)}</div></Tooltip>
           <div className="flex items-center gap-2 bg-gray-100 px-2 py-1 rounded-md border">
             <button onClick={handleToggleGpuGlobal} className={`px-2 py-1 text-xs rounded ${gpuGlobal ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 border'}`}>GPU全局</button>
-            <button onClick={handleToggleGpuTemplates} className={`px-2 py-1 text-xs rounded ${gpuTemplates ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 border'}`}>GPU模板</button>
-            <button onClick={handleToggleGpuCursor} className={`px-2 py-1 text-xs rounded ${gpuCursor ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 border'}`}>GPU鼠标</button>
+            <button disabled={gpuGlobal} onClick={handleToggleGpuTemplates} className={`px-2 py-1 text-xs rounded ${gpuTemplates ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 border'} ${gpuGlobal ? 'opacity-60 cursor-not-allowed' : ''}`}>GPU模板</button>
+            <button disabled={gpuGlobal} onClick={handleToggleGpuCursor} className={`px-2 py-1 text-xs rounded ${gpuCursor ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 border'} ${gpuGlobal ? 'opacity-60 cursor-not-allowed' : ''}`}>GPU鼠标</button>
             <button onClick={handleToggleGpuAuto} className={`px-2 py-1 text-xs rounded ${gpuAuto ? 'bg-emerald-600 text-white' : 'bg-white text-gray-700 border'}`}>GPU自动</button>
+            <button onClick={handleRestartAsAdmin} className="px-2 py-1 text-xs rounded bg-amber-600 text-white">管理员重启</button>
+            <button onClick={handleToggleAlwaysAdmin} className={`px-2 py-1 text-xs rounded ${alwaysAdmin ? 'bg-amber-600 text-white' : 'bg-white text-gray-700 border'}`}>默认管理员</button>
           </div>
         </div>
       </header>
@@ -169,13 +202,13 @@ export default function App() {
         </nav>
         <div className="flex-1 bg-gray-50 p-6 overflow-hidden flex">
           {currentTab==='templates' && (
-            <div className="flex-1 bg白 rounded-lg border shadow-sm flex overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex-1 bg-white rounded-lg border shadow-sm flex overflow-hidden animate-in fade-in zoom-in-95 duration-200">
               <div className="w-80 border-r flex flex-col bg-gray-50/50">
                 <div className="p-4 border-b bg-white">
                   <h2 className="font-semibold text-gray-800 mb-4">模板管理器</h2>
                   <div className="flex gap-2 mb-2">
                     <button onClick={()=> setTemplateTypeFilter('target')} className={`flex-1 py-1.5 text-xs font-medium rounded-md border transition-all ${templateTypeFilter==='target' ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>目标图片</button>
-                    <button onClick={()=> setTemplateTypeFilter('mouse')} className={`flex-1 py-1.5 text-xs font-medium rounded-md border transition-all ${templateTypeFilter==='mouse' ? 'bg蓝-600 text白 border-blue-600 shadow-sm' : 'bg白 text灰-600 hover:bg灰-50'}`}>鼠标图标</button>
+                    <button onClick={()=> setTemplateTypeFilter('mouse')} className={`flex-1 py-1.5 text-xs font-medium rounded-md border transition-all ${templateTypeFilter==='mouse' ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>鼠标图标</button>
                   </div>
                 </div>
                 <div className="flex-1 overflow-y-auto p-2 space-y-2">
@@ -198,13 +231,13 @@ export default function App() {
                 </div>
                 <div className="p-4 border-t bg-white"><Tooltip content="从绑定窗口截取新模板"><button onClick={()=> setCurrentTab('capture')} className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-sm font-medium flex items-center justify-center gap-2 shadow-sm transition-all"><Plus size={16} /> 创建新模板</button></Tooltip></div>
               </div>
-              <div className="flex-1 flex flex-col bg白">
+              <div className="flex-1 flex flex-col bg-white">
                 {selectedTemplate ? (
                   <div className="flex-1 p-8 flex flex-col items-center justify-center animate-in fade-in duration-300">
                     <div className="mb-6 relative group shadow-lg rounded-lg overflow-hidden border bg-gray-100">
                       <img src={selectedTemplate.imageUrl} alt="Preview" className="max-w-md max-h-[50vh] object-contain" />
-                      <div className="absolute inset-0 bg黑/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text白 font-medium backdrop-blur-sm">预览大图</div>
-                      {selectedTemplate.selectionType==='poly' && (<div className="absolute top-2 right-2 bg蓝-600 text白 px-2 py-1 rounded text-xs font-medium flex items-center gap-1"><Pentagon size={12} /> 多边形</div>)}
+                      <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white font-medium backdrop-blur-sm">预览大图</div>
+                      {selectedTemplate.selectionType==='poly' && (<div className="absolute top-2 right-2 bg-blue-600 text-white px-2 py-1 rounded text-xs font-medium flex items-center gap-1"><Pentagon size={12} /> 多边形</div>)}
                     </div>
                     <div className="text-center">
                       <h3 className="text-xl font-bold text-gray-800">{selectedTemplate.name}</h3>
@@ -221,36 +254,36 @@ export default function App() {
             </div>
           )}
           {currentTab==='calibration' && (
-            <div className="flex-1 bg白 rounded-lg border shadow-sm flex overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-              <div className="w-80 border-r flex flex-col bg灰-50/50">
-                <div className="p-4 border-b bg白"><h2 className="font-semibold text灰-800 mb-1">鼠标校准</h2><p className="text-xs text灰-500">选择一个鼠标模板以定义点击热点。</p></div>
+            <div className="flex-1 bg-white rounded-lg border shadow-sm flex overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+              <div className="w-80 border-r flex flex-col bg-gray-50/50">
+                <div className="p-4 border-b bg-white"><h2 className="font-semibold text-gray-800 mb-1">鼠标校准</h2><p className="text-xs text-gray-500">选择一个鼠标模板以定义点击热点。</p></div>
                 <div className="flex-1 overflow-y-auto p-2 space-y-2">
-                  {templates.filter(t=> t.type==='mouse').length===0 && (<div className="text-center text灰-400 text-sm mt-10">无鼠标模板。<br/>请在模板管理器中添加。</div>)}
+                  {templates.filter(t=> t.type==='mouse').length===0 && (<div className="text-center text-gray-400 text-sm mt-10">无鼠标模板。<br/>请在模板管理器中添加。</div>)}
                   {templates.filter(t=> t.type==='mouse').map(t=> (
-                    <div key={t.id} onClick={()=> setSelectedTemplateId(t.id)} className={`flex items-center justify-between p-3 rounded-lg border cursor-pointer transition-all ${selectedTemplateId===t.id ? 'bg-blue-50 border-blue-300 ring-1 ring-blue-100' : 'bg白 border灰-200 hover:border蓝-200'}`}>
-                      <div className="flex items-center gap-3"><div className="w-10 h-10 bg灰-200 rounded overflow-hidden shrink-0 border relative"><img src={t.imageUrl} alt="" className="w-full h-full object-cover" /></div><div><div className="text-sm font-medium text灰-800">{t.name}</div><div className="text-xs text灰-500">{t.isCalibrated ? (<span className="text绿-600 flex items-center gap-1"><CheckCircle2 size={10} /> 已校准</span>) : (<span className="text琥-600 flex items-center gap-1"><Target size={10} /> 待定</span>)}</div></div></div>
-                      {t.isCalibrated && <CheckCircle2 className="text绿-500" size={18} />}
+                    <div key={t.id} onClick={()=> setSelectedTemplateId(t.id)} className={`flex items-center justify-between p-3 rounded-lg border cursor-pointer transition-all ${selectedTemplateId===t.id ? 'bg-blue-50 border-blue-300 ring-1 ring-blue-100' : 'bg-white border-gray-200 hover:border-blue-200'}`}>
+                      <div className="flex items-center gap-3"><div className="w-10 h-10 bg-gray-200 rounded overflow-hidden shrink-0 border relative"><img src={t.imageUrl} alt="" className="w-full h-full object-cover" /></div><div><div className="text-sm font-medium text-gray-800">{t.name}</div><div className="text-xs text-gray-500">{t.isCalibrated ? (<span className="text-green-600 flex items-center gap-1"><CheckCircle2 size={10} /> 已校准</span>) : (<span className="text-amber-600 flex items-center gap-1"><Target size={10} /> 待定</span>)}</div></div></div>
+                      {t.isCalibrated && <CheckCircle2 className="text-green-500" size={18} />}
                     </div>
                   ))}
                 </div>
               </div>
-              <div className="flex-1 flex flex-col bg白 relative">
+              <div className="flex-1 flex flex-col bg-white relative">
                 {selectedTemplate && selectedTemplate.type==='mouse' ? (
                   <div className="flex-1 flex flex-col animate-in fade-in duration-300">
-                    <div className="p-4 border-b flex justify-between items-center bg灰-50"><h3 className="font-medium text灰-800">校准工作台</h3><div className="text-xs text灰-500 flex items-center gap-2"><Crosshair size={14} /> 点击图片以设置鼠标精确落点</div></div>
-                    <div className="flex-1 flex items-center justify-center bg灰-100 overflow-auto p-8 relative"><div className="absolute top-4 right-4 bg白/90 backdrop-blur p-2 rounded border text-xs text灰-500 pointer-events-none z-10">移动鼠标查看十字线，点击确认</div><div className="relative shadow-2xl cursor-crosshair border-4 border白 select-none ring-1 ring黑/10" onClick={(e)=> handleCalibrateClick(e, selectedTemplate)}><img src={selectedTemplate.imageUrl} alt="Calibration Target" className="max-w-none block" />{selectedTemplate.calibrationPoint && (<div className="absolute w-6 h-6 border-2 border红-500 rounded-full -ml-3 -mt-3 flex items-center justify-center pointer-events-none animate-ping-once" style={{ left: selectedTemplate.calibrationPoint.x, top: selectedTemplate.calibrationPoint.y }}><div className="w-0.5 h-3 bg红-500 absolute" /><div className="h-0.5 w-3 bg红-500 absolute" /></div>)}</div></div>
-                    <div className="p-4 border-t bg白"><div className="flex gap-8 text-sm text灰-600"><div><span className="font-bold block text灰-900 text-xs uppercase tracking-wider mb-1">落点坐标</span><span className="font-mono bg灰-100 px-2 py-1 rounded">{selectedTemplate.calibrationPoint ? `${Math.round(selectedTemplate.calibrationPoint.x)}, ${Math.round(selectedTemplate.calibrationPoint.y)}` : '未设置'}</span></div><div><span className="font-bold block text灰-900 text-xs uppercase tracking-wider mb-1">校准状态</span>{selectedTemplate.isCalibrated ? (<span className="text绿-600 font-medium">Ready (就绪)</span>) : (<span className="text琥-500 font-medium">Pending (等待输入)</span>)}</div></div></div>
+                    <div className="p-4 border-b flex justify-between items-center bg-gray-50"><h3 className="font-medium text-gray-800">校准工作台</h3><div className="text-xs text-gray-500 flex items-center gap-2"><Crosshair size={14} /> 点击图片以设置鼠标精确落点</div></div>
+                    <div className="flex-1 flex items-center justify-center bg-gray-100 overflow-auto p-8 relative"><div className="absolute top-4 right-4 bg-white/90 backdrop-blur p-2 rounded border text-xs text-gray-500 pointer-events-none z-10">移动鼠标查看十字线，点击确认</div><div className="relative shadow-2xl cursor-crosshair border-4 border-white select-none ring-1 ring-black/10" onClick={(e)=> handleCalibrateClick(e, selectedTemplate)}><img src={selectedTemplate.imageUrl} alt="Calibration Target" className="max-w-none block" />{selectedTemplate.calibrationPoint && (<div className="absolute w-6 h-6 border-2 border-red-500 rounded-full -ml-3 -mt-3 flex items-center justify-center pointer-events-none animate-ping-once" style={{ left: selectedTemplate.calibrationPoint.x, top: selectedTemplate.calibrationPoint.y }}><div className="w-0.5 h-3 bg-red-500 absolute" /><div className="h-0.5 w-3 bg-red-500 absolute" /></div>)}</div></div>
+                    <div className="p-4 border-t bg-white"><div className="flex gap-8 text-sm text-gray-600"><div><span className="font-bold block text-gray-900 text-xs uppercase tracking-wider mb-1">落点坐标</span><span className="font-mono bg-gray-100 px-2 py-1 rounded">{selectedTemplate.calibrationPoint ? `${Math.round(selectedTemplate.calibrationPoint.x)}, ${Math.round(selectedTemplate.calibrationPoint.y)}` : '未设置'}</span></div><div><span className="font-bold block text-gray-900 text-xs uppercase tracking-wider mb-1">校准状态</span>{selectedTemplate.isCalibrated ? (<span className="text-green-600 font-medium">Ready (就绪)</span>) : (<span className="text-amber-500 font-medium">Pending (等待输入)</span>)}</div></div></div>
                   </div>
                 ) : (
-                  <div className="flex-1 flex flex-col items中心 justify中心 text灰-300"><MousePointer2 size={64} className="mb-4 text灰-200" /><p className="text-lg font-medium">选择一个鼠标模板进行校准</p></div>
+                  <div className="flex-1 flex flex-col items-center justify-center text-gray-300"><MousePointer2 size={64} className="mb-4 text-gray-200" /><p className="text-lg font-medium">选择一个鼠标模板进行校准</p></div>
                 )}
               </div>
             </div>
           )}
           {currentTab==='logs' && (
-            <div className="flex-1 bg白 rounded-lg border shadow-sm flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-              <div className="p-4 border-b bg灰-50 flex justify-between items-center"><h2 className="font-semibold text灰-800">系统日志</h2><Tooltip content="清除所有历史日志"><button onClick={()=> { setLogs([]); notify('日志已清空','info') }} className="text-xs text红-600 hover:text红-800 hover:underline px-2 py-1">清空日志</button></Tooltip></div>
-              <div className="flex-1 overflow-y-auto p-4 font-mono text-sm space-y-1">{logs.length===0 && <div className="text灰-400 italic text中心 mt-10">暂无日志记录。</div>}{logs.map(log=> (<div key={log.id} className="flex gap-3 border-b border灰-50 pb-1 last:border-0 hover:bg灰-50 px-2 rounded-sm"><span className="text灰-400 select-none w-20 shrink-0">{log.timestamp}</span><span className={`${log.type==='error' ? 'text红-600 font-bold' : ''} ${log.type==='warning' ? 'text琥-600' : ''} ${log.type==='success' ? 'text翠-600' : ''} ${log.type==='info' ? 'text灰-700' : ''}`}>{log.message}</span></div>))}</div>
+            <div className="flex-1 bg-white rounded-lg border shadow-sm flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+              <div className="p-4 border-b bg-gray-50 flex justify-between items-center"><h2 className="font-semibold text-gray-800">系统日志</h2><Tooltip content="清除所有历史日志"><button onClick={()=> { setLogs([]); notify('日志已清空','info') }} className="text-xs text-red-600 hover:text-red-800 hover:underline px-2 py-1">清空日志</button></Tooltip></div>
+              <div className="flex-1 overflow-y-auto p-4 font-mono text-sm space-y-1">{logs.length===0 && <div className="text-gray-400 italic text-center mt-10">暂无日志记录。</div>}{logs.map(log=> (<div key={log.id} className="flex gap-3 border-b border-gray-50 pb-1 last:border-0 hover:bg-gray-50 px-2 rounded-sm"><span className="text-gray-400 select-none w-20 shrink-0">{log.timestamp}</span><span className={`${log.type==='error' ? 'text-red-600 font-bold' : ''} ${log.type==='warning' ? 'text-amber-600' : ''} ${log.type==='success' ? 'text-emerald-600' : ''} ${log.type==='info' ? 'text-gray-700' : ''}`}>{log.message}</span></div>))}</div>
             </div>
           )}
         </div>
